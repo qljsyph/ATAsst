@@ -1,5 +1,5 @@
 #!/bin/bash
-#v1.13.10
+# v1.13.10
 if [ "$EUID" -ne 0 ]; then
     echo "请使用 root 用户运行此脚本。"
     exit 1

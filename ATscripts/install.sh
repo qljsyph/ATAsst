@@ -8,9 +8,9 @@ fi
 LOG_DIR="/var/log/ATAsst"
 LOG_FILE="$LOG_DIR/mihomo_install.log"
 
-
+mkdir -p "$LOG_DIR" || { echo "无法创建日志目录 $LOG_DIR"; exit 1; }
 true > "$LOG_FILE"
-chmod 666 "$LOG_FILE"
+chmod 644 "$LOG_FILE"
 
 function log_message() {
     echo "$1" | tee -a "$LOG_FILE"
@@ -26,19 +26,17 @@ cleanup() {
 trap cleanup INT TERM
 
 if [ -f "/usr/local/bin/mihomo" ]; then
-    log_message "/usr/local/bin/mihomo 已存在，是否删除？（y/n）"
+    log_message "/usr/local/bin/mihomo 已存在，是否替换？（y/n）"
     read -r choice
-    if [ "$choice" == "y" ]; then
-        log_message "正在删除现有的 /usr/local/bin/mihomo ..."
-        if ! rm -f /usr/local/bin/mihomo; then
-            log_message "删除失败！"
-            exit 1
-        fi
-        log_message "现有文件已成功删除"
-    else
-        log_message "用户选择不删除文件，退出安装"
-        exit 0
-    fi
+    case "$choice" in
+        [Yy])
+            log_message "新内核准备完成后再替换现有文件"
+            ;;
+        *)
+            log_message "用户选择保留现有文件，退出安装"
+            exit 0
+            ;;
+    esac
 fi
 
 
@@ -70,6 +68,7 @@ function get_github_versions() {
 function install_to_bin() {
     local file_name=$1
     local temp_dir=$2
+    local extracted_file new_binary backup_bin=""
 
     if [ ! -f "$temp_dir/$file_name" ]; then
         log_message "文件 $temp_dir/$file_name 不存在或下载失败，请检查网络连接或 GitHub 链接是否有效。"
@@ -88,23 +87,47 @@ function install_to_bin() {
     # smart 内核解压后文件名为 smart，需重命名为 mihomo
     if [[ "$extracted_file" == "smart"* ]]; then
         log_message "检测到 smart 内核，重命名为 mihomo"
-        mv "$temp_dir/$extracted_file" "$temp_dir/mihomo"
+        if ! mv "$temp_dir/$extracted_file" "$temp_dir/mihomo"; then
+            log_message "重命名 smart 内核失败。"
+            return 1
+        fi
         extracted_file="mihomo"
     fi
 
     if [ -f "$temp_dir/$extracted_file" ]; then
-        log_message "正在将文件移动到 /usr/local/bin 并重命名为 mihomo..."
-        if ! mv "$temp_dir/$extracted_file" /usr/local/bin/mihomo; then
-            log_message "移动文件到 /usr/local/bin 失败，请检查权限。"
+        new_binary="$temp_dir/mihomo.new"
+        if ! mv "$temp_dir/$extracted_file" "$new_binary"; then
+            log_message "准备新内核文件失败，请检查临时目录权限。"
             return 1
         fi
-        log_message "文件已成功移动到 /usr/local/bin 并重命名为 mihomo"
 
-        if ! chmod 755 /usr/local/bin/mihomo; then
-            log_message "设置文件权限失败，请检查权限。"
+        if ! chmod 755 "$new_binary"; then
+            log_message "设置新内核文件权限失败，请检查权限。"
             return 1
         fi
-        log_message "已成功为 /usr/local/bin/mihomo 设置 755 权限"
+
+        if [ -f "/usr/local/bin/mihomo" ]; then
+            backup_bin=$(mktemp /usr/local/bin/.mihomo.backup.XXXXXX) || {
+                log_message "创建旧内核备份文件失败。"
+                return 1
+            }
+            if ! cp -p /usr/local/bin/mihomo "$backup_bin"; then
+                log_message "备份旧内核失败，保持原内核不变。"
+                rm -f "$backup_bin"
+                return 1
+            fi
+            log_message "已备份旧内核到 $backup_bin"
+        fi
+
+        log_message "正在替换 /usr/local/bin/mihomo..."
+        if ! mv -f "$new_binary" /usr/local/bin/mihomo; then
+            log_message "替换 /usr/local/bin/mihomo 失败，保留原内核。"
+            if [ -n "$backup_bin" ]; then
+                rm -f "$backup_bin"
+            fi
+            return 1
+        fi
+        log_message "新内核已移动到 /usr/local/bin 并设置为 755 权限"
 
         log_message "正在创建 /etc/systemd/system/mihomo.service 文件..."
         if ! cat <<EOF > /etc/systemd/system/mihomo.service
@@ -128,12 +151,22 @@ WantedBy=multi-user.target
 EOF
         then
             log_message "创建 mihomo.service 文件失败，请检查权限。"
+            if [ -n "$backup_bin" ]; then
+                mv -f "$backup_bin" /usr/local/bin/mihomo
+            else
+                rm -f /usr/local/bin/mihomo
+            fi
             return 1
         fi
 
         
         if [ ! -f "/etc/systemd/system/mihomo.service" ]; then
             log_message "创建 mihomo.service 文件失败，请检查权限。"
+            if [ -n "$backup_bin" ]; then
+                mv -f "$backup_bin" /usr/local/bin/mihomo
+            else
+                rm -f /usr/local/bin/mihomo
+            fi
             return 1
         fi
         log_message "成功创建 /etc/systemd/system/mihomo.service 文件"
@@ -141,15 +174,28 @@ EOF
         log_message "正在重新加载 systemd 服务，启用 mihomo 服务..."
         if ! systemctl daemon-reload; then
             log_message "重新加载 systemd 服务失败，请检查配置。"
+            if [ -n "$backup_bin" ]; then
+                mv -f "$backup_bin" /usr/local/bin/mihomo
+            else
+                rm -f /usr/local/bin/mihomo
+            fi
             return 1
         fi
         log_message "systemd 服务重新加载成功"
 
         if ! systemctl enable mihomo.service; then
             log_message "启用 mihomo 服务失败，请检查配置。"
+            if [ -n "$backup_bin" ]; then
+                mv -f "$backup_bin" /usr/local/bin/mihomo
+            else
+                rm -f /usr/local/bin/mihomo
+            fi
             return 1
         fi
         log_message "mihomo 服务已成功设置为开机自启"
+        if [ -n "$backup_bin" ]; then
+            rm -f "$backup_bin"
+        fi
     else
         log_message "解压后未找到文件，安装失败。"
         return 1
@@ -246,11 +292,19 @@ function install_smart() {
     fi
 
     log_message "开始下载 AI 模型..."
-    if curl -L -o "$ai_model_path" "$ai_model_url"; then
-        log_message "AI 模型下载完成，已保存到 $ai_model_path"
-        chmod 644 "$ai_model_path"
+    ai_model_temp="${ai_model_path}.tmp.$$"
+    if curl -fL --retry 2 -o "$ai_model_temp" "$ai_model_url"; then
+        if chmod 644 "$ai_model_temp" && mv -f "$ai_model_temp" "$ai_model_path"; then
+            log_message "AI 模型下载完成，已保存到 $ai_model_path"
+        else
+            log_message "AI 模型保存失败，请检查 $ai_model_path 的目录权限。"
+            rm -f "$ai_model_temp"
+            return 1
+        fi
     else
         log_message "AI 模型下载失败，请检查网络或手动下载。"
+        rm -f "$ai_model_temp"
+        return 1
     fi
 }
 

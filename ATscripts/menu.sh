@@ -2,8 +2,8 @@
 
 BASE_URL="https://ghfast.top/https://raw.githubusercontent.com/qljsyph/ATAsst/refs/heads/main/ATscripts"
 SCRIPTS_DIR="/etc/mihomo/scripts"
-# 版本:1.13.7
-LOCAL_VERSION="1.13.7"
+# 版本:1.13.10
+LOCAL_VERSION="1.13.10"
 # 清空并定义关联数组
 unset files
 declare -A files=(
@@ -33,9 +33,9 @@ function get_remote_version() {
             echo ""  
             return
         fi
-        remote=$(echo "$remote_content" | grep -oP 'LOCAL_VERSION\s*=\s*"[0-9.]+"' | sed -E 's/.*"([0-9.]+)".*/\1/' || true)
+        remote=$(echo "$remote_content" | grep -oE 'LOCAL_VERSION[[:space:]]*=[[:space:]]*"[0-9]+(\.[0-9]+)*"' | sed -E 's/.*"([0-9]+(\.[0-9]+)*)".*/\1/' || true)
         if [ -z "$remote" ]; then
-            remote=$(echo "$remote_content" | grep -m1 '版本:' | sed -E 's/.*版本:([0-9.]+).*/\1/' || true)
+            remote=$(echo "$remote_content" | grep -oE '版本:[0-9]+(\.[0-9]+)*' | head -n1 | sed -E 's/^版本://' || true)
         fi
 
         [ -n "$remote" ] && break  # 提取成功则退出重试
@@ -44,6 +44,35 @@ function get_remote_version() {
     done
 
     echo "$remote"
+}
+
+function version_is_newer() {
+    local local_version="$1"
+    local remote_version="$2"
+    local local_rest="${local_version}."
+    local remote_rest="${remote_version}."
+    local local_num remote_num
+
+    while [ -n "$local_rest" ] || [ -n "$remote_rest" ]; do
+        if [[ "$local_rest" == *.* ]]; then
+            local_num="${local_rest%%.*}"
+            local_rest="${local_rest#*.}"
+        else
+            local_num=0
+        fi
+        if [[ "$remote_rest" == *.* ]]; then
+            remote_num="${remote_rest%%.*}"
+            remote_rest="${remote_rest#*.}"
+        else
+            remote_num=0
+        fi
+        if ((10#$remote_num > 10#$local_num)); then
+            return 0
+        elif ((10#$remote_num < 10#$local_num)); then
+            return 1
+        fi
+    done
+    return 1
 }
 
 function check_and_download_scripts() {
@@ -110,7 +139,7 @@ REMOTE_VERSION="$(get_remote_version)"
 NEW_VERSION_AVAILABLE=0
 if [ -z "$REMOTE_VERSION" ]; then
     echo "⚠️ 无法获取远程版本信息，请检查网络连接。"
-elif [ "$REMOTE_VERSION" != "$LOCAL_VERSION" ]; then
+elif version_is_newer "$LOCAL_VERSION" "$REMOTE_VERSION"; then
     NEW_VERSION_AVAILABLE=1
 fi
 
