@@ -41,7 +41,7 @@ restore_backup() {
 }
 
 download_default_config() {
-    GITHUB_REPO="https://ghfast.top/https://raw.githubusercontent.com/qljsyph/ATAsst/refs/heads/optimize/at-asst/config.yaml"
+    GITHUB_REPO="https://github.akams.cn/https://raw.githubusercontent.com/qljsyph/ATAsst/refs/heads/optimize/at-asst/config.yaml"
     TEMP_FILE="/tmp/temp_config.yaml"
 
     if ! wget -q --show-progress "$GITHUB_REPO" -O $TEMP_FILE; then
