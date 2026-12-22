@@ -1,17 +1,16 @@
-# url 里填写自己的订阅,名称不能重复
 proxy-providers:
   provider1:
-    url: ""
+    url: "订阅1"
     type: http
-    interval: 86400
+    interval: 1800
     health-check: {enable: true,url: "https://www.gstatic.com/generate_204",interval: 300}
     override:
       additional-prefix: "[provider1]"
 
   provider2:
-    url: ""
+    url: "订阅2"
     type: http
-    interval: 86400
+    interval: 1800
     health-check: {enable: true,url: "https://www.gstatic.com/generate_204",interval: 300}
     override:
       additional-prefix: "[provider2]"
@@ -26,11 +25,12 @@ ipv6: true
 allow-lan: true
 unified-delay: false
 tcp-concurrent: true
-external-controller: 127.0.0.1:9090
+external-controller: 0.0.0.0:9090
+secret: ""
 external-ui: ui
-external-ui-url: "https://github.com/MetaCubeX/metacubexd/archive/refs/heads/gh-pages.zip"
+external-ui-url: "https://ghproxy.io/https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages.zip"
 
-find-process-mode: strict
+find-process-mode: off
 
 profile:
   store-selected: true
@@ -63,18 +63,32 @@ tun:
 dns:
   enable: true
   ipv6: true
+  respect-rules: true
   enhanced-mode: fake-ip
+  fake-ip-filter-mode: blacklist
   fake-ip-filter:
     - "*"
     - "+.lan"
     - "+.local"
-    - "+.market.xiaomi.com"
-  default-nameserver:
-    - tls://223.5.5.5
-    - tls://223.6.6.6
+    - "rule-set:cn_domain"
+    - "rule-set:private_domain"
+    - "+.apple.com"
+    - "+.xn--ngstr-lra8j.com"
+    - "+.services.googleapis.cn"
+    
   nameserver:
-    - https://doh.pub/dns-query
-    - https://dns.alidns.com/dns-query
+    - https://120.53.53.53/dns-query
+    - https://223.5.5.5/dns-query
+  proxy-server-nameserver:
+    - https://120.53.53.53/dns-query
+    - https://223.5.5.5/dns-query
+  nameserver-policy:
+    "rule-set:cn_domain,private_domain":
+      - https://120.53.53.53/dns-query
+      - https://223.5.5.5/dns-query
+    "rule-set:geolocation-!cn":
+      - "https://dns.cloudflare.com/dns-query"
+      - "https://dns.google/dns-query"
 
 proxy-groups:
 
@@ -161,7 +175,7 @@ proxy-groups:
     type: select
     include-all: true
     exclude-type: direct
-    filter: "(?i)^(?!.*(?:🇭🇰|🇯🇵|🇺🇸|🇸🇬|🇨🇳|港|hk|hongkong|台|tw|taiwan|日|jp|japan|新|sg|singapore|美|us|unitedstates)).*"
+    filter: "(?i)^(?!.*(?:🇭🇰|🇯🇵|🇺🇸|🇸🇬|🇰🇷|港|hk|hongkong|台|tw|taiwan|日|jp|japan|新|sg|singapore|美|us|unitedstates|韩|韩国|KR|kora)).*"
 
   - name: 全部节点
     type: select
@@ -196,8 +210,8 @@ rules:
   - MATCH,其他
 
 rule-anchor:
-  ip: &ip {type: http, interval: 86400, behavior: ipcidr, format: mrs}
-  domain: &domain {type: http, interval: 86400, behavior: domain, format: mrs}
+  ip: &ip {type: http, interval: 1800, behavior: ipcidr, format: mrs}
+  domain: &domain {type: http, interval: 1800, behavior: domain, format: mrs}
 rule-providers:
   private_domain:
     <<: *domain
