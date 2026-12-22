@@ -11,7 +11,7 @@
 
 ## Install：
 ```
-bash <(curl -sL https://ghfast.top/https://raw.githubusercontent.com/qljsyph/ATAsst/refs/heads/main/ATAsst.sh)
+bash <(curl -sL https://ghfast.top/https://raw.githubusercontent.com/qljsyph/ATAsst/refs/heads/optimize/at-asst/ATAsst.sh)
 ```
 （初始化运行结束，输入“**AT/at**”进入菜单）  
 
@@ -37,4 +37,4 @@ smart内核配置文件自行编写项目不提供
 
 ## 展示
 
-![Image text](https://raw.githubusercontent.com/qljsyph/ATAsst/refs/heads/main/eg.jpg)
+![Image text](https://raw.githubusercontent.com/qljsyph/ATAsst/refs/heads/optimize/at-asst/eg.jpg)

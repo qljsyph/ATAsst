@@ -1,6 +1,6 @@
 #!/bin/bash
 
-BASE_URL="https://ghfast.top/https://raw.githubusercontent.com/qljsyph/ATAsst/refs/heads/main/ATscripts"
+BASE_URL="https://ghfast.top/https://raw.githubusercontent.com/qljsyph/ATAsst/refs/heads/optimize/at-asst/ATscripts"
 SCRIPTS_DIR="/etc/mihomo/scripts"
 LOG_DIR="/var/log/ATAsst"
 LOG_FILE="$LOG_DIR/AT_update.log"
