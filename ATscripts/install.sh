@@ -230,9 +230,9 @@ function install_version() {
             log_message "正在下载 $version_type 版本: $file_name"
             # 根据版本类型选择不同的下载地址
             if [ "$version_type" == "Smart" ]; then
-                download_url="https://gitclone.com/https://github.com/vernesong/mihomo/releases/download/$tag/$file_name"
+                download_url="https://ghproxy.io/https://github.com/vernesong/mihomo/releases/download/$tag/$file_name"
             else
-                download_url="https://gitclone.com/https://github.com/MetaCubeX/mihomo/releases/download/$tag/$file_name"
+                download_url="https://ghproxy.io/https://github.com/MetaCubeX/mihomo/releases/download/$tag/$file_name"
             fi
             log_message "下载地址: $download_url"
 

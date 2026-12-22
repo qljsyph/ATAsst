@@ -1,6 +1,6 @@
 #!/bin/bash
 
-BASE_URL="https://gitclone.com/https://raw.githubusercontent.com/qljsyph/ATAsst/refs/heads/optimize/at-asst/ATscripts"
+BASE_URL="https://ghproxy.io/https://raw.githubusercontent.com/qljsyph/ATAsst/refs/heads/optimize/at-asst/ATscripts"
 SCRIPTS_DIR="/etc/mihomo/scripts"
 # 版本:1.13.10
 LOCAL_VERSION="1.13.10"

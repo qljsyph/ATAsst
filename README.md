@@ -11,13 +11,13 @@
 
 ## Install：
 ```
-bash <(curl -sL https://gitclone.com/https://raw.githubusercontent.com/qljsyph/ATAsst/refs/heads/optimize/at-asst/ATAsst.sh)
+bash <(curl -sL https://ghproxy.io/https://raw.githubusercontent.com/qljsyph/ATAsst/refs/heads/optimize/at-asst/ATAsst.sh)
 ```
 （初始化运行结束，输入“**AT/at**”进入菜单）  
 
 ## 系统信息显示Install：
 ```
-bash <(curl -sL https://gitclone.com/https://raw.githubusercontent.com/qljsyph/DPInfo-script/refs/heads/main/auto-sysinfo.sh)
+bash <(curl -sL https://ghproxy.io/https://raw.githubusercontent.com/qljsyph/DPInfo-script/refs/heads/main/auto-sysinfo.sh)
 ```
 
 ## 推荐面板
