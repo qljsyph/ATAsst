@@ -7,6 +7,10 @@ LOG_FILE="$LOG_DIR/AT_update.log"
 STAGE_DIR=""
 REPLACE_DIR=""
 BACKUP_DIR=""
+RETURN_TO_MENU=false
+if [ "${1:-}" = "--return-to-menu" ]; then
+    RETURN_TO_MENU=true
+fi
 clear
 # 最大重试次数
 MAX_RETRIES=3
@@ -20,8 +24,7 @@ function curl_with_retry() {
     local url="$1"
     local retries=0
     while [ $retries -lt $MAX_RETRIES ]; do
-        result=$(curl -s "$url")
-        if [ $? -eq 0 ] && [ -n "$result" ]; then
+        if result=$(curl -s "$url") && [ -n "$result" ]; then
             echo "$result"
             return 0
         fi
@@ -88,6 +91,13 @@ function cleanup_staging() {
 }
 trap cleanup_staging EXIT
 
+function reload_menu() {
+    if [ "$RETURN_TO_MENU" = "true" ]; then
+        exit 0
+    fi
+    exec bash "$SCRIPTS_DIR/menu.sh"
+}
+
 # 清空旧的日志文件
 if [ ! -d "$LOG_DIR" ]; then
     sudo mkdir -p "$LOG_DIR" || { echo "创建日志目录失败！"; exit 1; }
@@ -152,14 +162,14 @@ if version_is_newer "$local_current_version" "$remote_version"; then
             log_message "用户选择不更新，返回主菜单。"
             echo "用户选择不更新，返回主菜单。"
             cleanup_staging
-            exec bash "$SCRIPTS_DIR/menu.sh"
+            reload_menu
             ;;
     esac
 else
     log_message "当前已是最新版本，无需更新。"
     echo "当前已是最新版本，无需更新。"
     cleanup_staging
-    exec bash "$SCRIPTS_DIR/menu.sh"
+    reload_menu
 fi
 
 
@@ -269,4 +279,4 @@ echo "工具更新完成！"
 log_message "旧版本已备份到：$BACKUP_DIR"
 log_message "重新加载"
 cleanup_staging
-exec "$SCRIPTS_DIR/menu.sh"
+reload_menu

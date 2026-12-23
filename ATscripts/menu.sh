@@ -180,12 +180,13 @@ function show_menu() {
 # 子脚本执行函数，先检查文件是否存在
 function run_script() {
     local script_name="$1"
+    shift
     local script_path="$SCRIPTS_DIR/$script_name"
     if [ ! -f "$script_path" ]; then
         echo -e "${RED}错误：脚本 $script_name 不存在，请检查是否完整安装。${NC}"
         return 1
     fi
-    sudo bash "$script_path"
+    sudo bash "$script_path" "$@"
 }
 
 # 主逻辑
@@ -222,7 +223,9 @@ while true; do
             ;;
         7)
             echo "更新ATAsst..."
-            run_script "update_scripts.sh"
+            if run_script "update_scripts.sh" "--return-to-menu"; then
+                exec bash "$SCRIPTS_DIR/menu.sh"
+            fi
             ;;
         8)
             echo "网络管理..."
