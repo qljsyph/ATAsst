@@ -249,7 +249,6 @@ get_iface_role() {
 }
 
 AUTO_SELECTED=false
-MANUAL_SELECTED=false
 IFACE=""
 ROLE=""
 
@@ -296,8 +295,10 @@ else
     fi
 
     if [[ -n "$AUTO_IFACE" ]]; then
+        AUTO_TYPE=$(get_iface_type "$AUTO_IFACE")
+        AUTO_ROLE=$(get_iface_role "$AUTO_IFACE")
         echo
-        read -rp "检测到以太网接口 ${AUTO_IFACE}，是否自动选择？(Y/n): " yn
+        read -rp "检测到 ${AUTO_ROLE} 接口 ${AUTO_IFACE} [${AUTO_TYPE}]，是否自动选择？(Y/n): " yn
         case $yn in
             [Nn]*) ;;  # 用户拒绝，则继续手动选择
             *) 
@@ -316,7 +317,6 @@ else
         echo
         read -rp "请选择要配置的网卡编号 [1-${#ALL_IFACES[@]}]: " SELECTED
         IFACE="${ALL_IFACES[((SELECTED-1))]}"
-        MANUAL_SELECTED=true
         TYPE=$(get_iface_type "$IFACE")
         ROLE=$(get_iface_role "$IFACE")
 
@@ -788,7 +788,45 @@ if [ -n "$NETPLAN_CONFIG_FILE" ] && grep -qE 'renderer:[[:space:]]*NetworkManage
     NETPLAN_RENDERER="NetworkManager"
 fi
 
-if command -v nmcli >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager && nmcli device status | grep -qw "$IFACE"; then
+nm_manages_iface() {
+    local iface="$1"
+    local managed state
+
+    command -v nmcli >/dev/null 2>&1 || return 1
+    nmcli device show "$iface" >/dev/null 2>&1 || return 1
+
+    managed=$(
+        LC_ALL=C nmcli -g GENERAL.NM-MANAGED device show "$iface" 2>/dev/null |
+            head -n1
+    )
+    case "$managed" in
+        yes|true|1)
+            return 0
+            ;;
+        no|false|0)
+            return 1
+            ;;
+    esac
+
+    state=$(
+        LC_ALL=C nmcli -t -f DEVICE,STATE device status 2>/dev/null |
+            awk -F: -v iface="$iface" '$1 == iface { print $2; exit }'
+    )
+
+    [ -n "$state" ] || return 1
+    case "$state" in
+        unmanaged|"connected (externally)"|"disconnected (externally)")
+            return 1
+            ;;
+        *)
+            return 0
+            ;;
+    esac
+}
+
+if command -v nmcli >/dev/null 2>&1 &&
+    systemctl is-active --quiet NetworkManager &&
+    nm_manages_iface "$IFACE"; then
     if [ "$NETPLAN_RENDERER" = "NetworkManager" ]; then
         NET_MODE="nmcli"
         log "Netplan+NetworkManager"
@@ -1147,7 +1185,7 @@ if [ "$NET_MODE" = "interfaces" ]; then
             return 1
         fi
 
-        if ! sudo tee "$INTERFACES_FILE" < "$temp_file" > /dev/null; then
+        if ! sudo sh -c 'cat "$1" > "$2"' sh "$temp_file" "$INTERFACES_FILE"; then
             sudo cp -p "$backup_file" "$INTERFACES_FILE" 2>/dev/null || true
             rm -f "$temp_file"
             echo -e "${RED}写入 interfaces 配置失败，已尝试恢复原配置。${NC}"
@@ -1621,8 +1659,96 @@ EOF
 
     clear_netplan_dhcp_source_hooks() {
         local marker_file="/etc/mihomo/netplan-dhcp-source.iface"
+        local networkd_hook="/etc/networkd-dispatcher/routable.d/90at-asst-dhcp-source"
+        local service_file="/etc/systemd/system/at-asst-dhcp-source.service"
+        local timer_file="/etc/systemd/system/at-asst-dhcp-source.timer"
 
-        sudo rm -f "$marker_file" 2>/dev/null || true
+        if command -v systemctl >/dev/null 2>&1; then
+            sudo systemctl disable --now at-asst-dhcp-source.timer >/dev/null 2>&1 || true
+            sudo systemctl stop at-asst-dhcp-source.service >/dev/null 2>&1 || true
+        fi
+        sudo rm -f \
+            "$marker_file" \
+            "$networkd_hook" \
+            "$service_file" \
+            "$timer_file" 2>/dev/null || true
+        if command -v systemctl >/dev/null 2>&1; then
+            sudo systemctl daemon-reload >/dev/null 2>&1 || true
+        fi
+        log "已停止并清理 Netplan DHCP 源地址辅助服务"
+    }
+
+    netplan_target_uses_dhcp() {
+        ensure_netplan_python || return 2
+
+        sudo "$NETPLAN_PYTHON" - "$CONFIG_FILE" "$INTERFACE" <<'PY'
+import fnmatch
+import sys
+
+import yaml
+
+config_path, iface = sys.argv[1:3]
+
+
+def matches_interface(key, config):
+    if key == iface:
+        return True
+    match = config.get("match") if isinstance(config, dict) else None
+    if not isinstance(match, dict):
+        return False
+    patterns = match.get("name")
+    if isinstance(patterns, str):
+        patterns = [patterns]
+    if not isinstance(patterns, list):
+        return False
+    return any(
+        isinstance(pattern, str) and fnmatch.fnmatchcase(iface, pattern)
+        for pattern in patterns
+    )
+
+
+try:
+    with open(config_path, "r", encoding="utf-8") as config_file:
+        data = yaml.safe_load(config_file) or {}
+except (OSError, yaml.YAMLError):
+    sys.exit(2)
+
+network = data.get("network") if isinstance(data, dict) else None
+if not isinstance(network, dict):
+    sys.exit(2)
+
+selected = None
+for section_name in ("ethernets", "wifis"):
+    section = network.get(section_name)
+    if not isinstance(section, dict):
+        continue
+    for key, config in section.items():
+        if matches_interface(str(key), config):
+            selected = config
+
+if not isinstance(selected, dict):
+    sys.exit(2)
+
+dhcp4 = selected.get("dhcp4", False)
+if isinstance(dhcp4, str):
+    dhcp4 = dhcp4.strip().lower() in ("true", "yes", "on", "1")
+sys.exit(0 if bool(dhcp4) else 1)
+PY
+    }
+
+    sync_netplan_dhcp_source_hooks() {
+        local dhcp_status
+
+        netplan_target_uses_dhcp
+        dhcp_status=$?
+        if [ "$dhcp_status" -eq 0 ]; then
+            install_netplan_dhcp_source_hooks "$INTERFACE"
+        elif [ "$dhcp_status" -eq 1 ]; then
+            clear_netplan_dhcp_source_hooks
+        else
+            log "无法判断 $INTERFACE 当前是否启用 DHCP，未调整源地址辅助服务"
+            return 1
+        fi
     }
 
     prepare_netplan_target() {
@@ -1657,9 +1783,11 @@ EOF
             if run_and_log "sudo netplan apply"; then
                 echo -e "${GREEN}已成功恢复并应用备份配置。${NC}"
                 log "恢复并应用备份配置成功"
+                sync_netplan_dhcp_source_hooks || true
             else
                 echo -e "${RED}恢复后应用配置失败，请手动检查。${NC}"
                 log "恢复后应用配置失败"
+                return 1
             fi
         else
             echo -e "${RED}备份文件不存在，无法恢复。${NC}"
@@ -1798,40 +1926,13 @@ elif [ "$NET_MODE" = "nmcli" ]; then
 
     log "检测到 NetworkManager 管理模式"
 
-    NM_IFACE=$(nmcli -t -f DEVICE,STATE device | grep ":connected$" | cut -d':' -f1 | head -n1)
-    if [ "$MANUAL_SELECTED" != "true" ] && [ -n "$NM_IFACE" ]; then
-        echo "⚙️ 自动检测到 NetworkManager 实际使用接口：$NM_IFACE"
-        log "修正接口名称: $IFACE → $NM_IFACE (由 NetworkManager 管理)"
-        IFACE="$NM_IFACE"
-        # 更新接口角色
-        ROLE=$(get_iface_role "$IFACE")
-        echo -e "${YELLOW}已使用的网络接口: $IFACE [角色: $ROLE]${NC}"
-        log "自动识别 NetworkManager 接口: $IFACE, 角色: $ROLE"
-    fi
-
     echo "=============================="
     echo "          网络配置工具"
     echo "=============================="
-    CON_NAME=$(nmcli -t -f NAME,DEVICE con show --active | grep ":$IFACE$" | cut -d':' -f1)
+    CON_NAME=$(nmcli -t -f NAME,DEVICE con show --active | grep ":$IFACE$" | cut -d':' -f1 | head -n1)
 
     if [ -z "$CON_NAME" ]; then
         CON_NAME=$(nmcli -t -f NAME,DEVICE con show | grep ":$IFACE$" | cut -d':' -f1 | head -n1)
-    fi
-
-    if [ -z "$CON_NAME" ] && [ "$MANUAL_SELECTED" != "true" ]; then
-        NM_ACTIVE_DEV=$(nmcli -t -f DEVICE,STATE device | grep ":connected$" | cut -d':' -f1 | head -n1)
-        if [ -n "$NM_ACTIVE_DEV" ]; then
-            CON_NAME=$(nmcli -t -f NAME,DEVICE con show | grep ":$NM_ACTIVE_DEV$" | cut -d':' -f1 | head -n1)
-            if [ -n "$CON_NAME" ]; then
-                echo "⚙️ 自动检测到设备 $NM_ACTIVE_DEV 的连接：$CON_NAME"
-                log "自动检测到设备 $NM_ACTIVE_DEV 的连接：$CON_NAME"
-                IFACE="$NM_ACTIVE_DEV"
-                TYPE=$(get_iface_type "$IFACE")
-                ROLE=$(get_iface_role "$IFACE")
-                echo -e "${YELLOW}已切换到连接设备: $IFACE [角色: $ROLE]${NC}"
-                log "切换到连接设备: $IFACE [$TYPE / $ROLE]"
-            fi
-        fi
     fi
 
     if [ -z "$CON_NAME" ]; then
@@ -1866,6 +1967,92 @@ elif [ "$NET_MODE" = "nmcli" ]; then
     sudo nmcli --color yes con show | tee -a "$LOG_FILE"
     echo
 
+    run_nmcli() {
+        local output
+
+        log "CMD: nmcli $*"
+        if output=$(sudo env LC_ALL=C nmcli "$@" 2>&1); then
+            if [ -n "$output" ]; then
+                log "OK: $output"
+            else
+                log "OK"
+            fi
+            return 0
+        fi
+        log "ERROR: $output"
+        return 1
+    }
+
+    get_nm_connection_value() {
+        local connection="$1"
+        local field="$2"
+
+        sudo env LC_ALL=C nmcli -g "$field" con show "$connection" 2>/dev/null |
+            awk 'NR == 1 { value = $0; next } { value = value "," $0 } END { print value }'
+    }
+
+    NM_BACKUP_METHOD=""
+    NM_BACKUP_ADDRESSES=""
+    NM_BACKUP_GATEWAY=""
+    NM_BACKUP_NEVER_DEFAULT=""
+    NM_BACKUP_DNS=""
+    NM_BACKUP_IGNORE_AUTO_DNS=""
+    NM_BACKUP_AUTOCONNECT=""
+
+    backup_nm_connection() {
+        local connection="$1"
+
+        NM_BACKUP_METHOD=$(get_nm_connection_value "$connection" ipv4.method)
+        NM_BACKUP_ADDRESSES=$(get_nm_connection_value "$connection" ipv4.addresses)
+        NM_BACKUP_GATEWAY=$(get_nm_connection_value "$connection" ipv4.gateway)
+        NM_BACKUP_NEVER_DEFAULT=$(get_nm_connection_value "$connection" ipv4.never-default)
+        NM_BACKUP_DNS=$(get_nm_connection_value "$connection" ipv4.dns)
+        NM_BACKUP_IGNORE_AUTO_DNS=$(get_nm_connection_value "$connection" ipv4.ignore-auto-dns)
+        NM_BACKUP_AUTOCONNECT=$(get_nm_connection_value "$connection" connection.autoconnect)
+
+        if [ -z "$NM_BACKUP_METHOD" ]; then
+            log "备份 NetworkManager 连接失败: $connection"
+            return 1
+        fi
+        log "已备份 NetworkManager 连接配置: $connection"
+    }
+
+    restore_nm_connection() {
+        local restored=true
+
+        if ! run_nmcli con mod "$CON_NAME" \
+            ipv4.method "$NM_BACKUP_METHOD" \
+            ipv4.addresses "$NM_BACKUP_ADDRESSES" \
+            ipv4.gateway "$NM_BACKUP_GATEWAY" \
+            ipv4.never-default "$NM_BACKUP_NEVER_DEFAULT" \
+            ipv4.dns "$NM_BACKUP_DNS" \
+            ipv4.ignore-auto-dns "$NM_BACKUP_IGNORE_AUTO_DNS" \
+            connection.autoconnect "$NM_BACKUP_AUTOCONNECT"; then
+            restored=false
+        fi
+        if ! run_nmcli con down "$CON_NAME"; then
+            log "回滚时连接当前可能未激活: $CON_NAME"
+        fi
+        sleep 1
+        if ! run_nmcli con up "$CON_NAME"; then
+            restored=false
+        fi
+        [ "$restored" = "true" ]
+    }
+
+    rollback_nm_connection() {
+        echo -e "${RED}配置应用失败，正在恢复原配置...${NC}"
+        log "NetworkManager 配置应用失败，开始回滚: $CON_NAME"
+        if restore_nm_connection; then
+            echo -e "${GREEN}已恢复原配置并重新启用连接。${NC}"
+            log "NetworkManager 连接配置回滚成功: $CON_NAME"
+        else
+            echo -e "${RED}回滚或重新启用连接失败，请手动检查 $CON_NAME。${NC}"
+            log "NetworkManager 连接配置回滚失败: $CON_NAME"
+        fi
+        show_network_config "nmcli" "$IFACE" "$CON_NAME"
+    }
+
     install_nm_dhcp_source_hook() {
         local connection_uuid="$1"
         local source_hook="/etc/mihomo/scripts/nm-dhcp-source-hook.sh"
@@ -1892,11 +2079,17 @@ elif [ "$NET_MODE" = "nmcli" ]; then
 
     clear_nm_dhcp_source_hook() {
         local marker_file="/etc/mihomo/nm-dhcp-retained.uuid"
-        sudo rm -f "$marker_file" 2>/dev/null || true
-        log "已清除 NetworkManager DHCP 保留地址标记"
+        local dispatcher_hook="/etc/NetworkManager/dispatcher.d/90at-asst-dhcp-source"
+
+        sudo rm -f "$marker_file" "$dispatcher_hook" 2>/dev/null || true
+        log "已清除 NetworkManager DHCP 保留地址标记和钩子"
     }
 
     set_nmcli_static() {
+        local ip_cidr
+        local dns_param
+        local apply_now
+
         echo ">>> 设置静态 IP 模式"
         read -rp "请输入新的IP地址（例如 192.168.1.100）: " IP_ADDR
         read -rp "请输入子网掩码CIDR（例如 24 表示255.255.255.0）: " MASK
@@ -1904,58 +2097,97 @@ elif [ "$NET_MODE" = "nmcli" ]; then
         read -rp "请输入主DNS（例如 223.5.5.5）: " DNS1
         read -rp "请输入备用DNS（可留空）: " DNS2
 
-        log "设置静态IP: IP=$IP_ADDR/$MASK GATEWAY=$GATEWAY DNS1=$DNS1 DNS2=$DNS2"
+        ip_cidr="${IP_ADDR}/${MASK}"
+        if ! is_ipv4_cidr "$ip_cidr"; then
+            echo -e "${RED}IPv4 地址或 CIDR 掩码格式不正确。${NC}"
+            return
+        fi
+        if ! is_ipv4_address "$GATEWAY"; then
+            echo -e "${RED}网关地址格式不正确。${NC}"
+            return
+        fi
+        if [ -n "$DNS1" ] && ! is_ipv4_address "$DNS1"; then
+            echo -e "${RED}主 DNS 地址格式不正确。${NC}"
+            return
+        fi
+        if [ -n "$DNS2" ] && ! is_ipv4_address "$DNS2"; then
+            echo -e "${RED}备用 DNS 地址格式不正确。${NC}"
+            return
+        fi
+
+        log "设置静态IP: IP=$ip_cidr GATEWAY=$GATEWAY DNS1=$DNS1 DNS2=$DNS2"
 
         echo
         echo ">>> 正在应用静态IP配置..."
 
+        dns_param="$DNS1"
         if [ -n "$DNS2" ]; then
-            DNS_PARAM="$DNS1 $DNS2"
-        else
-            DNS_PARAM="$DNS1"
-        fi
-
-        if run_and_log "sudo nmcli con mod \"${CON_NAME}\" \
-            ipv4.method manual \
-            ipv4.addresses \"${IP_ADDR}/${MASK}\" \
-            ipv4.gateway \"${GATEWAY}\" \
-            ipv4.never-default no \
-            ipv4.dns \"${DNS_PARAM}\" \
-            ipv4.ignore-auto-dns yes \
-            connection.autoconnect yes"; then
-
-            clear_nm_dhcp_source_hook
-            echo
-            read -rp "是否立即应用配置？[y/N]: " APPLY_NOW
-
-            if [[ "$APPLY_NOW" =~ ^[Yy]$ ]]; then
-                echo ">>> 配置已应用，正在重启网络连接..."
-                log "已修改连接配置，尝试下线再上线连接: $CON_NAME"
-                run_and_log "sudo nmcli con down \"${CON_NAME}\""
-                sleep 1
-                run_and_log "sudo nmcli con up \"${CON_NAME}\""
+            if [ -n "$dns_param" ]; then
+                dns_param="${dns_param} ${DNS2}"
             else
-                echo "ℹ️ 配置已保存，但未立即应用"
-                log "配置已保存但未立即应用: $CON_NAME"
+                dns_param="$DNS2"
             fi
-
-            echo
-            echo "✅ 静态IP设置完成！当前网络信息："
-            sleep 2
-            show_network_config "nmcli" "$IFACE" "$CON_NAME"
-            log "静态IP设置完成，显示当前网络信息"
-        else
-            echo "❌ 配置失败，请检查输入参数"
-            log "静态IP配置失败"
         fi
+
+        if ! backup_nm_connection "$CON_NAME"; then
+            echo -e "${RED}备份当前连接配置失败，未修改连接。${NC}"
+            return
+        fi
+        if ! run_nmcli con mod "$CON_NAME" \
+            ipv4.method manual \
+            ipv4.addresses "$ip_cidr" \
+            ipv4.gateway "$GATEWAY" \
+            ipv4.never-default no \
+            ipv4.dns "$dns_param" \
+            ipv4.ignore-auto-dns yes \
+            connection.autoconnect yes; then
+            echo -e "${RED}保存静态 IP 配置失败，原连接配置未替换。${NC}"
+            log "静态IP保存失败: $ip_cidr"
+            return
+        fi
+
+        echo "✅ 静态 IP 配置已保存。"
+        read -rp "是否立即应用配置？[y/N]: " apply_now
+        if [[ ! "$apply_now" =~ ^[Yy]$ ]]; then
+            echo "ℹ️ 配置已保存，但未立即应用"
+            log "配置已保存但未立即应用: $CON_NAME"
+            return
+        fi
+
+        echo ">>> 正在重新启用网络连接..."
+        log "已修改连接配置，尝试下线再上线连接: $CON_NAME"
+        if ! run_nmcli con down "$CON_NAME"; then
+            log "连接当前可能未激活，继续尝试启用: $CON_NAME"
+        fi
+        sleep 1
+        if ! run_nmcli con up "$CON_NAME"; then
+            rollback_nm_connection
+            return
+        fi
+        if ! verify_static_interface "$IFACE" "$IP_ADDR" "$GATEWAY" "$dns_param"; then
+            echo -e "${RED}应用后核验失败，正在恢复原配置...${NC}"
+            log "NetworkManager 静态配置应用后核验失败: IP=$ip_cidr GATEWAY=$GATEWAY DNS=$dns_param"
+            rollback_nm_connection
+            return
+        fi
+
+        clear_nm_dhcp_source_hook
+        echo
+        echo -e "${GREEN}✅ 静态 IP 配置已应用并核验完成！${NC}"
+        show_network_config "nmcli" "$IFACE" "$CON_NAME"
+        log "静态IP设置完成并核验通过"
     }
 
     set_nmcli_dhcp() {
         local retained_address
         local connection_uuid
+        local previous_marker
+        local apply_now
+        local got_new_ipv4=false
 
         echo ">>> 正在切换为 DHCP 模式..."
         log "切换为 DHCP 模式"
+        previous_marker=$(sudo cat /etc/mihomo/nm-dhcp-retained.uuid 2>/dev/null || true)
         retained_address=$(sudo nmcli -g ipv4.addresses con show "$CON_NAME" 2>/dev/null | head -n1)
         retained_address="${retained_address%%,*}"
         retained_address=$(printf '%s' "$retained_address" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
@@ -1968,61 +2200,82 @@ elif [ "$NET_MODE" = "nmcli" ]; then
         else
             retained_address=""
         fi
-        if run_and_log "sudo nmcli con mod \"${CON_NAME}\" \
-            ipv4.method auto \
-            ipv4.addresses \"${retained_address}\" \
-            ipv4.gateway \"\" \
-            ipv4.never-default no \
-            ipv4.dns \"\" \
-            ipv4.ignore-auto-dns no \
-            connection.autoconnect yes"; then
 
-            if [ -n "$retained_address" ]; then
-                connection_uuid=$(sudo nmcli -g connection.uuid con show "$CON_NAME" 2>/dev/null | head -n1 | tr -d '[:space:]')
-                if ! install_nm_dhcp_source_hook "$connection_uuid"; then
-                    echo -e "${YELLOW}警告：未能安装 DHCP 源地址钩子，重连后可能继续使用旧静态地址访问外网。${NC}"
-                fi
+        if ! backup_nm_connection "$CON_NAME"; then
+            echo -e "${RED}备份当前连接配置失败，未切换 DHCP。${NC}"
+            return
+        fi
+        if ! run_nmcli con mod "$CON_NAME" \
+            ipv4.method auto \
+            ipv4.addresses "$retained_address" \
+            ipv4.gateway "" \
+            ipv4.never-default no \
+            ipv4.dns "" \
+            ipv4.ignore-auto-dns no \
+            connection.autoconnect yes; then
+            echo -e "${RED}保存 DHCP 配置失败，原连接配置未替换。${NC}"
+            log "切换为 DHCP 失败"
+            return
+        fi
+
+        if [ -n "$retained_address" ]; then
+            connection_uuid=$(sudo nmcli -g connection.uuid con show "$CON_NAME" 2>/dev/null | head -n1 | tr -d '[:space:]')
+            if ! install_nm_dhcp_source_hook "$connection_uuid"; then
+                echo -e "${YELLOW}警告：未能安装 DHCP 源地址钩子，重连后可能继续使用旧静态地址访问外网。${NC}"
+            fi
+        else
+            clear_nm_dhcp_source_hook
+        fi
+
+        echo "✅ DHCP 配置已保存。"
+        read -rp "是否立即应用 DHCP 配置？[y/N]: " apply_now
+        if [[ ! "$apply_now" =~ ^[Yy]$ ]]; then
+            echo "ℹ️ DHCP 配置已保存，但未立即应用"
+            log "DHCP 配置已保存但未立即应用: $CON_NAME"
+            return
+        fi
+
+        if ! run_nmcli con down "$CON_NAME"; then
+            log "连接当前可能未激活，继续尝试启用: $CON_NAME"
+        fi
+        sleep 1
+        if ! run_nmcli con up "$CON_NAME"; then
+            rollback_nm_connection
+            if [ -n "$previous_marker" ]; then
+                install_nm_dhcp_source_hook "$previous_marker" || true
+                set_default_route_source_from_dhcp "$IFACE" || true
             else
                 clear_nm_dhcp_source_hook
             fi
+            return
+        fi
 
-            echo
-            read -rp "是否立即应用 DHCP 配置？[y/N]: " APPLY_NOW
-
-            if [[ "$APPLY_NOW" =~ ^[Yy]$ ]]; then
-                run_and_log "sudo nmcli con down \"${CON_NAME}\""
-                sleep 1
-                run_and_log "sudo nmcli con up \"${CON_NAME}\""
-                if wait_for_new_ipv4 "$IFACE" "$retained_address" 15; then
-                    if [ -n "$retained_address" ]; then
-                        echo -e "${GREEN}已获取新的 DHCP 地址，原静态地址 $retained_address 仍保留。${NC}"
-                    fi
-                else
-                    echo -e "${YELLOW}已应用 DHCP 配置，但 15 秒内尚未检测到新的 IPv4 地址。${NC}"
-                fi
-                if [ -n "$retained_address" ]; then
-                    if set_default_route_source_from_dhcp "$IFACE"; then
-                        echo -e "${GREEN}已固定默认路由使用 DHCP 地址作为出站源地址。${NC}"
-                    else
-                        echo -e "${YELLOW}警告：未能固定默认路由源地址，将继续由 NetworkManager 钩子处理。${NC}"
-                    fi
-                fi
-                show_current_ipv4_addresses "$IFACE"
-            else
-                echo "ℹ️ DHCP 配置已保存，但未立即应用"
-                log "DHCP 配置已保存但未立即应用: $CON_NAME"
+        if wait_for_new_ipv4 "$IFACE" "$retained_address" 15; then
+            got_new_ipv4=true
+            if [ -n "$retained_address" ]; then
+                echo -e "${GREEN}已获取新的 DHCP 地址，原静态地址 $retained_address 仍保留。${NC}"
             fi
+        else
+            echo -e "${YELLOW}DHCP 配置已应用，但 15 秒内尚未检测到新的 IPv4 地址。${NC}"
+            log "NetworkManager DHCP 配置已应用但尚未获取新地址: $CON_NAME"
+        fi
+        if [ -n "$retained_address" ]; then
+            if set_default_route_source_from_dhcp "$IFACE"; then
+                echo -e "${GREEN}已固定默认路由使用 DHCP 地址作为出站源地址。${NC}"
+            else
+                echo -e "${YELLOW}警告：未能固定默认路由源地址，将继续由 NetworkManager 钩子处理。${NC}"
+            fi
+        fi
 
-            echo
-            echo "✅ 已切换为 DHCP 模式！当前网络信息："
-            sleep 2
-            show_network_config "nmcli" "$IFACE" "$CON_NAME"
+        echo
+        if [ "$got_new_ipv4" = "true" ]; then
+            echo -e "${GREEN}✅ 已切换为 DHCP 模式并核验网络信息。${NC}"
             log "切换为 DHCP 完成，显示当前网络信息"
         else
-            echo "❌ 切换失败"
-            log "切换为 DHCP 失败"
+            echo -e "${YELLOW}⚠️ DHCP 配置已应用，但尚未确认新的 IPv4 地址。${NC}"
         fi
-        echo
+        show_current_ipv4_addresses "$IFACE"
+        show_network_config "nmcli" "$IFACE" "$CON_NAME"
     }
 
     show_network_config_nmcli() {

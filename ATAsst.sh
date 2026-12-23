@@ -27,7 +27,10 @@ fi
 if ! command -v sudo &> /dev/null; then
     log_message "未检测到 sudo，正在安装..."
     if [ -x "$(command -v apt-get)" ]; then
-        apt-get update && apt-get install -y sudo || { log_message "安装 sudo 失败！"; exit 1; }
+        if ! apt-get update || ! apt-get install -y sudo; then
+            log_message "安装 sudo 失败！"
+            exit 1
+        fi
     elif [ -x "$(command -v yum)" ]; then
         yum install -y sudo || { log_message "安装 sudo 失败！"; exit 1; }
     else
