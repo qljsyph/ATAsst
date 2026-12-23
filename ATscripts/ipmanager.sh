@@ -2,7 +2,7 @@
 # =========================================
 # 网络配置管理
 # =========================================
-# v1.13.10
+# v1.13.11
 # 颜色变量
 GREEN='\033[0;32m'
 RED='\033[0;31m'
@@ -410,6 +410,24 @@ get_current_ipv4_cidrs() {
     ip -4 -o addr show dev "$iface" scope global 2>/dev/null | awk '
         $3 == "inet" { print $4 }
     '
+}
+
+get_dynamic_ipv4_cidr() {
+    local iface="$1"
+    ip -4 -o addr show dev "$iface" scope global 2>/dev/null | awk '
+        $3 == "inet" && / dynamic / { print $4; exit }
+    '
+}
+
+set_default_route_source_from_dhcp() {
+    local iface="$1"
+    local helper_file="/etc/mihomo/scripts/dhcp-source-route.sh"
+
+    if [ ! -f "$helper_file" ]; then
+        log "缺少 DHCP 源地址辅助脚本: $helper_file"
+        return 1
+    fi
+    run_and_log "sudo /bin/sh \"$helper_file\" \"$iface\""
 }
 
 show_current_ipv4_addresses() {
@@ -1014,6 +1032,7 @@ if [ "$NET_MODE" = "interfaces" ]; then
                 print "    # AT_ASST_RETAINED_STATIC_BEGIN"
                 print "    # AT_ASST_RETAINED_STATIC=" retained_cidr
                 print "    up ip -4 addr replace " retained_cidr " dev " iface
+                print "    up /bin/sh /etc/mihomo/scripts/interfaces-dhcp-source-hook.sh " iface
                 print "    # AT_ASST_RETAINED_STATIC_END"
             }
             BEGIN {
@@ -1305,6 +1324,11 @@ if [ "$NET_MODE" = "interfaces" ]; then
             fi
             log "DHCP 配置已应用，但等待 15 秒后仍未检测到新的 IPv4 地址"
         fi
+        if set_default_route_source_from_dhcp "$INTERFACE"; then
+            echo -e "${GREEN}已将 DHCP 地址固定为 $INTERFACE 的默认路由源地址。${NC}"
+        else
+            echo -e "${YELLOW}DHCP 配置已应用，但暂未成功固定默认路由源地址，将继续由接口钩子处理。${NC}"
+        fi
         show_current_ipv4_addresses "$INTERFACE"
         cleanup_interface_dns_backup
     }
@@ -1526,6 +1550,81 @@ PY
         return 0
     }
 
+    install_netplan_dhcp_source_hooks() {
+        local iface="$1"
+        local source_hook="/etc/mihomo/scripts/netplan-dhcp-source-hook.sh"
+        local route_helper="/etc/mihomo/scripts/dhcp-source-route.sh"
+        local marker_file="/etc/mihomo/netplan-dhcp-source.iface"
+        local networkd_hook="/etc/networkd-dispatcher/routable.d/90at-asst-dhcp-source"
+        local service_file="/etc/systemd/system/at-asst-dhcp-source.service"
+        local timer_file="/etc/systemd/system/at-asst-dhcp-source.timer"
+
+        if [ ! -f "$source_hook" ] || [ ! -f "$route_helper" ]; then
+            log "缺少 Netplan DHCP 源地址钩子文件"
+            return 1
+        fi
+        if ! sudo mkdir -p /etc/mihomo /etc/systemd/system; then
+            log "创建 Netplan DHCP 源地址钩子目录失败"
+            return 1
+        fi
+        if ! printf '%s\n' "$iface" | sudo tee "$marker_file" > /dev/null; then
+            log "写入 Netplan DHCP 保留接口标记失败"
+            return 1
+        fi
+        if ! sudo mkdir -p /etc/networkd-dispatcher/routable.d; then
+            log "创建 networkd-dispatcher 钩子目录失败"
+            return 1
+        fi
+        if ! sudo cp "$source_hook" "$networkd_hook" || ! sudo chmod 755 "$networkd_hook"; then
+            log "安装 networkd-dispatcher DHCP 源地址钩子失败"
+            return 1
+        fi
+        if ! sudo tee "$service_file" > /dev/null <<'EOF'
+[Unit]
+Description=Set ATAsst DHCP address as the default route source
+After=systemd-networkd.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /etc/mihomo/scripts/netplan-dhcp-source-hook.sh
+EOF
+        then
+            log "写入 at-asst-dhcp-source 服务失败"
+            return 1
+        fi
+        if ! sudo tee "$timer_file" > /dev/null <<'EOF'
+[Unit]
+Description=Keep ATAsst DHCP address as the default route source
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=60s
+AccuracySec=5s
+Unit=at-asst-dhcp-source.service
+
+[Install]
+WantedBy=timers.target
+EOF
+        then
+            log "写入 at-asst-dhcp-source 定时器失败"
+            return 1
+        fi
+        if command -v systemctl >/dev/null 2>&1; then
+            sudo systemctl daemon-reload 2>/dev/null || true
+            if ! sudo systemctl enable --now at-asst-dhcp-source.timer; then
+                log "启用 at-asst-dhcp-source 定时器失败"
+                return 1
+            fi
+        fi
+        return 0
+    }
+
+    clear_netplan_dhcp_source_hooks() {
+        local marker_file="/etc/mihomo/netplan-dhcp-source.iface"
+
+        sudo rm -f "$marker_file" 2>/dev/null || true
+    }
+
     prepare_netplan_target() {
         if ! refresh_netplan_config_file "$INTERFACE"; then
             echo -e "${RED}未找到 $INTERFACE 的有效 Netplan 配置。${NC}"
@@ -1609,6 +1708,7 @@ PY
         if run_and_log "sudo netplan apply"; then
             if verify_static_interface "$INTERFACE" "${IP_CIDR%/*}" "$GATEWAY" "$DNS_SERVERS"; then
                 echo -e "${GREEN}静态 IP 配置已应用并核验！${NC}"
+                clear_netplan_dhcp_source_hooks
             else
                 echo -e "${RED}应用后核验失败，正在恢复备份...${NC}"
                 log "Netplan 静态配置应用后核验失败: IP=$IP_CIDR GATEWAY=$GATEWAY DNS=$DNS_SERVERS"
@@ -1645,11 +1745,21 @@ PY
         fi
 
         if run_and_log "sudo netplan apply"; then
+            if install_netplan_dhcp_source_hooks "$INTERFACE"; then
+                echo -e "${GREEN}已安装 Netplan/networkd DHCP 源地址稳定钩子。${NC}"
+            else
+                echo -e "${YELLOW}Netplan DHCP 源地址钩子安装失败，将先执行一次当前连接修复。${NC}"
+            fi
             if wait_for_new_ipv4 "$INTERFACE" "$previous_addresses" 15; then
                 echo -e "${GREEN}已切换为 DHCP 模式并获取到新的 IPv4 地址，原静态地址继续保留。${NC}"
             else
                 echo -e "${YELLOW}已应用 DHCP 配置并保留原静态地址，但 15 秒内尚未获取到新的 IPv4 地址。${NC}"
                 log "Netplan DHCP 配置已应用，保留原地址，但等待 15 秒后仍未检测到新 IPv4 地址"
+            fi
+            if set_default_route_source_from_dhcp "$INTERFACE"; then
+                echo -e "${GREEN}已将 DHCP 地址固定为 $INTERFACE 的默认路由源地址。${NC}"
+            else
+                echo -e "${YELLOW}DHCP 配置已应用，但暂未成功固定默认路由源地址，将继续由 Netplan 钩子处理。${NC}"
             fi
             show_current_ipv4_addresses "$INTERFACE"
         else
@@ -1756,6 +1866,36 @@ elif [ "$NET_MODE" = "nmcli" ]; then
     sudo nmcli --color yes con show | tee -a "$LOG_FILE"
     echo
 
+    install_nm_dhcp_source_hook() {
+        local connection_uuid="$1"
+        local source_hook="/etc/mihomo/scripts/nm-dhcp-source-hook.sh"
+        local route_helper="/etc/mihomo/scripts/dhcp-source-route.sh"
+        local dispatcher_hook="/etc/NetworkManager/dispatcher.d/90at-asst-dhcp-source"
+        local marker_file="/etc/mihomo/nm-dhcp-retained.uuid"
+
+        if [ -z "$connection_uuid" ] || [ ! -f "$source_hook" ] || [ ! -f "$route_helper" ]; then
+            log "安装 DHCP 源地址钩子失败: UUID=$connection_uuid hook=$source_hook"
+            return 1
+        fi
+        if ! sudo mkdir -p /etc/mihomo /etc/NetworkManager/dispatcher.d; then
+            return 1
+        fi
+        if ! sudo cp "$source_hook" "$dispatcher_hook" ||
+            ! sudo chmod 755 "$dispatcher_hook"; then
+            return 1
+        fi
+        if ! printf '%s\n' "$connection_uuid" | sudo tee "$marker_file" > /dev/null; then
+            return 1
+        fi
+        log "已安装 NetworkManager DHCP 源地址钩子: UUID=$connection_uuid"
+    }
+
+    clear_nm_dhcp_source_hook() {
+        local marker_file="/etc/mihomo/nm-dhcp-retained.uuid"
+        sudo rm -f "$marker_file" 2>/dev/null || true
+        log "已清除 NetworkManager DHCP 保留地址标记"
+    }
+
     set_nmcli_static() {
         echo ">>> 设置静态 IP 模式"
         read -rp "请输入新的IP地址（例如 192.168.1.100）: " IP_ADDR
@@ -1784,6 +1924,7 @@ elif [ "$NET_MODE" = "nmcli" ]; then
             ipv4.ignore-auto-dns yes \
             connection.autoconnect yes"; then
 
+            clear_nm_dhcp_source_hook
             echo
             read -rp "是否立即应用配置？[y/N]: " APPLY_NOW
 
@@ -1811,6 +1952,7 @@ elif [ "$NET_MODE" = "nmcli" ]; then
 
     set_nmcli_dhcp() {
         local retained_address
+        local connection_uuid
 
         echo ">>> 正在切换为 DHCP 模式..."
         log "切换为 DHCP 模式"
@@ -1835,6 +1977,15 @@ elif [ "$NET_MODE" = "nmcli" ]; then
             ipv4.ignore-auto-dns no \
             connection.autoconnect yes"; then
 
+            if [ -n "$retained_address" ]; then
+                connection_uuid=$(sudo nmcli -g connection.uuid con show "$CON_NAME" 2>/dev/null | head -n1 | tr -d '[:space:]')
+                if ! install_nm_dhcp_source_hook "$connection_uuid"; then
+                    echo -e "${YELLOW}警告：未能安装 DHCP 源地址钩子，重连后可能继续使用旧静态地址访问外网。${NC}"
+                fi
+            else
+                clear_nm_dhcp_source_hook
+            fi
+
             echo
             read -rp "是否立即应用 DHCP 配置？[y/N]: " APPLY_NOW
 
@@ -1848,6 +1999,13 @@ elif [ "$NET_MODE" = "nmcli" ]; then
                     fi
                 else
                     echo -e "${YELLOW}已应用 DHCP 配置，但 15 秒内尚未检测到新的 IPv4 地址。${NC}"
+                fi
+                if [ -n "$retained_address" ]; then
+                    if set_default_route_source_from_dhcp "$IFACE"; then
+                        echo -e "${GREEN}已固定默认路由使用 DHCP 地址作为出站源地址。${NC}"
+                    else
+                        echo -e "${YELLOW}警告：未能固定默认路由源地址，将继续由 NetworkManager 钩子处理。${NC}"
+                    fi
                 fi
                 show_current_ipv4_addresses "$IFACE"
             else

@@ -2,8 +2,8 @@
 
 BASE_URL="https://ghproxy.io/https://raw.githubusercontent.com/qljsyph/ATAsst/refs/heads/optimize/at-asst/ATscripts"
 SCRIPTS_DIR="/etc/mihomo/scripts"
-# 版本:1.13.10
-LOCAL_VERSION="1.13.10"
+# 版本:1.13.11
+LOCAL_VERSION="1.13.11"
 # 清空并定义关联数组
 unset files
 declare -A files=(
@@ -18,6 +18,10 @@ declare -A files=(
     ["依赖9"]="config.sh"
     ["依赖10"]="delaytest.sh"
     ["依赖11"]="ipmanager.sh"
+    ["依赖12"]="nm-dhcp-source-hook.sh"
+    ["依赖13"]="dhcp-source-route.sh"
+    ["依赖14"]="interfaces-dhcp-source-hook.sh"
+    ["依赖15"]="netplan-dhcp-source-hook.sh"
 )
 
 function get_remote_version() {

@@ -24,6 +24,28 @@ function remove_mihomo_service() {
     fi
 }
 
+function remove_nm_dhcp_source_hook() {
+    local hook_file="/etc/NetworkManager/dispatcher.d/90at-asst-dhcp-source"
+
+    if [ -f "$hook_file" ]; then
+        echo "正在删除 NetworkManager DHCP 源地址钩子"
+        sudo rm -f "$hook_file"
+    fi
+}
+
+function remove_netplan_dhcp_source_hook() {
+    local networkd_hook="/etc/networkd-dispatcher/routable.d/90at-asst-dhcp-source"
+    local service_file="/etc/systemd/system/at-asst-dhcp-source.service"
+    local timer_file="/etc/systemd/system/at-asst-dhcp-source.timer"
+
+    if [ -f "$timer_file" ] || [ -f "$networkd_hook" ] || [ -f "$service_file" ]; then
+        echo "正在删除 Netplan/networkd DHCP 源地址钩子"
+        sudo systemctl disable --now at-asst-dhcp-source.timer 2>/dev/null || true
+        sudo rm -f "$networkd_hook" "$service_file" "$timer_file"
+        sudo systemctl daemon-reload 2>/dev/null || true
+    fi
+}
+
 function remove_mihomo_config() {
     if [ -d "/etc/mihomo" ]; then
         echo "正在删除内核配置并保留 ATAsst 脚本"
@@ -83,6 +105,8 @@ function uninstall() {
     echo "正在卸载 mihomo..."
 
     remove_mihomo_service
+    remove_nm_dhcp_source_hook
+    remove_netplan_dhcp_source_hook
     remove_mihomo_bin
     remove_mihomo_config
     remove_AT_install_log

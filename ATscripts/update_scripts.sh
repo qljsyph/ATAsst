@@ -176,6 +176,10 @@ files=(
     "config.sh"
     "delaytest.sh"
     "ipmanager.sh"
+    "nm-dhcp-source-hook.sh"
+    "dhcp-source-route.sh"
+    "interfaces-dhcp-source-hook.sh"
+    "netplan-dhcp-source-hook.sh"
 )
 
 STAGE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/at-asst-update.XXXXXX") || {
@@ -235,6 +239,29 @@ if ! sudo mv "$REPLACE_DIR" "$SCRIPTS_DIR"; then
     exit 1
 fi
 REPLACE_DIR=""
+
+if [ -f "/etc/mihomo/nm-dhcp-retained.uuid" ] &&
+    [ -d "/etc/NetworkManager/dispatcher.d" ] &&
+    [ -f "$SCRIPTS_DIR/nm-dhcp-source-hook.sh" ]; then
+    if sudo cp "$SCRIPTS_DIR/nm-dhcp-source-hook.sh" "/etc/NetworkManager/dispatcher.d/90at-asst-dhcp-source" &&
+        sudo chmod 755 "/etc/NetworkManager/dispatcher.d/90at-asst-dhcp-source"; then
+        log_message "已刷新 NetworkManager DHCP 源地址钩子"
+    else
+        log_message "刷新 NetworkManager DHCP 源地址钩子失败"
+    fi
+fi
+
+if [ -f "/etc/mihomo/netplan-dhcp-source.iface" ] &&
+    [ -d "/etc/networkd-dispatcher/routable.d" ] &&
+    [ -f "$SCRIPTS_DIR/netplan-dhcp-source-hook.sh" ]; then
+    if sudo cp "$SCRIPTS_DIR/netplan-dhcp-source-hook.sh" \
+        "/etc/networkd-dispatcher/routable.d/90at-asst-dhcp-source" &&
+        sudo chmod 755 "/etc/networkd-dispatcher/routable.d/90at-asst-dhcp-source"; then
+        log_message "已同步 Netplan/networkd DHCP 源地址钩子"
+    else
+        log_message "警告：同步 Netplan/networkd DHCP 源地址钩子失败，将由定时任务继续保底处理。"
+    fi
+fi
 
 log_message "===== 工具更新完成 ====="
 echo "工具更新完成！"
