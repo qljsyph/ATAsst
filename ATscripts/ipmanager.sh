@@ -100,7 +100,12 @@ menu_loop() {
             ((opt_idx++))
         done
         echo "${opt_idx}）退出"
-        read -rp "请输入选项 [1-${opt_idx}]: " MENU_OPTION
+        if ! read -rp "请输入选项 [1-${opt_idx}]: " MENU_OPTION; then
+            echo
+            echo "输入结束，退出网络配置工具。"
+            log "输入结束，退出网络配置工具"
+            exit 0
+        fi
         case "$MENU_OPTION" in
             1)
                 $fn_static

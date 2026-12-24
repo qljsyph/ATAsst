@@ -323,7 +323,10 @@ function show_menu() {
 # 主控制逻辑
 while true; do
     show_menu
-    read -r -p "请输入选项: " choice
+    if ! read -r -p "请输入选项: " choice; then
+        echo
+        break
+    fi
     case $choice in
         1) 
             if ! install_alpha; then

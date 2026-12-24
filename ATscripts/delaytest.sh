@@ -193,7 +193,7 @@ show_menu() {
     printf -- "----------------------------------\n"
     printf "  %sb)%s 测试谷歌、百度、github、youtube\n" "${COLOR_YELLOW}" "${COLOR_RESET}"
     printf "  %sm)%s 手动输入域名 (Manual Input)\n" "${COLOR_YELLOW}" "${COLOR_RESET}"
-    printf "  %sq)%s 退出 (Quit)\n" "${COLOR_YELLOW}" "${COLOR_RESET}"
+    printf "  %sq)%s 返回上层 (Quit)\n" "${COLOR_YELLOW}" "${COLOR_RESET}"
     printf -- "----------------------------------\n"
 }
 
@@ -204,12 +204,15 @@ fi
 
 while true; do
     show_menu
-    read -rp "请输入您的选择 [1-$((${#PREDEFINED_TARGETS[@]})), b, m, q]: " choice
+    if ! read -rp "请输入您的选择 [1-$((${#PREDEFINED_TARGETS[@]})), b, m, q]: " choice; then
+        printf "\n输入结束，返回上层菜单。\n"
+        break
+    fi
 
     case "$choice" in
         [qQ])
-            printf "\n%s感谢使用,再见！%s\n" "${COLOR_GREEN}" "${COLOR_RESET}"
-            exit 0
+            printf "\n%s已退出延迟测试，返回上层菜单。%s\n" "${COLOR_GREEN}" "${COLOR_RESET}"
+            break
             ;;
         [bB])
             run_batch_test "www.google.com" "www.baidu.com" "www.github.com" "www.youtube.com"
@@ -232,5 +235,5 @@ while true; do
             ;;
     esac
 
-    read -n 1 -s -r -p $'\n按任意键返回主菜单...'
-done    
+    read -n 1 -s -r -p $'\n按任意键继续...'
+done

@@ -194,7 +194,11 @@ check_and_download_scripts
 
 while true; do
     show_menu
-    read -r -p "请输入选项: " choice
+    if ! read -r -p "请输入选项: " choice; then
+        echo
+        echo "退出程序"
+        exit 0
+    fi
 
     case $choice in
         1)

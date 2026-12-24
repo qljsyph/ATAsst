@@ -61,7 +61,10 @@ run_delaytest() {
 
 while true; do
     show_menu
-    read -r -p "请输入选择 (1-8): " choice
+    if ! read -r -p "请输入选择 (1-8): " choice; then
+        echo
+        break
+    fi
     case $choice in
         1) start_service ;;
         2) stop_service ;;

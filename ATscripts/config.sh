@@ -149,7 +149,10 @@ while true; do
     printf "5. 还原备份\n"
     printf "6. 返回主菜单\n"
     printf "输入选项 (1-6): "
-    read -r option
+    if ! read -r option; then
+        printf "\n输入结束，返回主菜单。\n"
+        break
+    fi
     case $option in
         1)
             download_default_config
