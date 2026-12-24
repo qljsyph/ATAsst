@@ -17,7 +17,7 @@ backup_config() {
         timestamp=$(date +"%Y%m%d%H%M%S")
         backup_file="$BACKUP_DIR/config_$timestamp.yaml"
         cp "$CONFIG_FILE" "$backup_file"
-        printf "${YELLOW}旧文件已备份到${NC} $backup_file\n"
+        printf '%b旧文件已备份到%b %s\n' "$YELLOW" "$NC" "$backup_file"
     fi
 }
 
@@ -25,17 +25,17 @@ backup_config() {
 restore_backup() {
     backup_files=$(ls $BACKUP_DIR 2>/dev/null)
     if [ -z "$backup_files" ]; then
-        printf "${RED}没有可用的备份文件。${NC}\n"
+        printf '%b没有可用的备份文件。%b\n' "$RED" "$NC"
         return 1
     fi
     printf "可用的备份文件：\n"
     select backup_file in $backup_files; do
         if [ -n "$backup_file" ]; then
             cp "$BACKUP_DIR/$backup_file" "$CONFIG_FILE"
-            printf "${GREEN}配置文件已还原${NC}\n"
+            printf '%b配置文件已还原%b\n' "$GREEN" "$NC"
             break
         else
-            printf "${RED}无效的选择，请重新选择。${NC}\n"
+            printf '%b无效的选择，请重新选择。%b\n' "$RED" "$NC"
         fi
     done
 }
@@ -45,7 +45,7 @@ download_default_config() {
     TEMP_FILE="/tmp/temp_config.yaml"
 
     if ! wget -q --show-progress "$GITHUB_REPO" -O $TEMP_FILE; then
-        printf "${RED}下载失败，请检查网络。${NC}\n"
+        printf '%b下载失败，请检查网络。%b\n' "$RED" "$NC"
         wget "$GITHUB_REPO" -O $TEMP_FILE 2>&1 | tail -n 5
         rm -f "$TEMP_FILE"
         return 1
@@ -53,18 +53,18 @@ download_default_config() {
 
     
     if [ -f "$CONFIG_FILE" ]; then
-        printf "${RED}配置文件已存在，是否覆盖？(y/n):${NC} "
+        printf '%b配置文件已存在，是否覆盖？(y/n):%b ' "$RED" "$NC"
         read -r answer
         if [ "$answer" != "y" ]; then
             rm -f "$TEMP_FILE"
-            printf "${RED}取消覆盖，退出下载${NC}\n"
+            printf '%b取消覆盖，退出下载%b\n' "$RED" "$NC"
             return 1
         fi
         backup_config
     fi
 
     mv "$TEMP_FILE" "$CONFIG_FILE"
-    printf "${GREEN}默认配置文件已下载${NC}\n"
+    printf '%b默认配置文件已下载%b\n' "$GREEN" "$NC"
 }
 
 
@@ -72,7 +72,7 @@ manual_upload() {
     read -r -p "请输入远程存储地址: " raw_url
     TEMP_FILE="/tmp/temp_config.yaml"
     if ! wget --show-progress "$raw_url" -O $TEMP_FILE; then
-        printf "${RED}下载失败，请检查网络或地址。详细错误信息如下：${NC}\n"
+        printf '%b下载失败，请检查网络或地址。详细错误信息如下：%b\n' "$RED" "$NC"
         wget "$raw_url" -O $TEMP_FILE 2>&1 | tail -n 5
         rm -f "$TEMP_FILE"
         return 1
@@ -85,30 +85,30 @@ manual_upload() {
     fi
 
     if [ -f "$CONFIG_FILE" ]; then
-        printf "${RED}配置文件已存在，是否覆盖？(y/n):${NC} "
+        printf '%b配置文件已存在，是否覆盖？(y/n):%b ' "$RED" "$NC"
         read -r answer
         if [ "$answer" != "y" ]; then
             rm -f "$TEMP_FILE"
-            printf "${YELLOW}取消覆盖，退出下载。${NC}\n"
+            printf '%b取消覆盖，退出下载。%b\n' "$YELLOW" "$NC"
             return 1
         fi
         backup_config
     fi
     mv $TEMP_FILE $CONFIG_FILE
-    printf "${GREEN}配置文件下载成功${NC}\n"
+    printf '%b配置文件下载成功%b\n' "$GREEN" "$NC"
 }
 
 
 delete_config() {
     if [ -f "$CONFIG_FILE" ]; then
-        printf "${RED}确定要删除配置吗？(y/n): ${NC}"
+        printf '%b确定要删除配置吗？(y/n): %b' "$RED" "$NC"
         read -r answer
         if [ "$answer" == "y" ]; then
             rm "$CONFIG_FILE"
             rm -r "${BACKUP_DIR:?}"/*
-            printf "${GREEN}配置已删除。${NC}\n"
+            printf '%b配置已删除。%b\n' "$GREEN" "$NC"
         else
-            printf "${YELLOW}取消删除。${NC}\n"
+            printf '%b取消删除。%b\n' "$YELLOW" "$NC"
         fi
     else
         printf "配置文件不存在。\n"
@@ -118,20 +118,20 @@ delete_config() {
 
 modify_subscription() {
     if [ ! -f "$CONFIG_FILE" ]; then
-        printf "${RED}配置文件不存在，无法修改。${NC}\n"
+        printf '%b配置文件不存在，无法修改。%b\n' "$RED" "$NC"
         return 1
     fi
 
     read -r -p "请输入订阅地址1(留空skip): " sub1_url
     if [ -n "$sub1_url" ]; then
         sed -i "s|url: \"订阅1\"|url: \"$sub1_url\"|" "$CONFIG_FILE"
-        printf "${GREEN}订阅地址1已更新。${NC}\n"
+        printf '%b订阅地址1已更新。%b\n' "$GREEN" "$NC"
     fi
 
     read -r -p "请输入订阅地址2(留空skip): " sub2_url
     if [ -n "$sub2_url" ]; then
         sed -i "s|url: \"订阅2\"|url: \"$sub2_url\"|" "$CONFIG_FILE"
-        printf "${GREEN}订阅地址2已更新。${NC}\n"
+        printf '%b订阅地址2已更新。%b\n' "$GREEN" "$NC"
     fi
 }
 
